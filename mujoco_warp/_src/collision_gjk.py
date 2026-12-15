@@ -301,11 +301,11 @@ def _linear_combine(n: int, scl: wp.vec4, mat: mat43) -> wp.vec3:
 
 
 @wp.func
-def _subdistance(n: int, simplex: mat43) -> wp.vec4:
+def _subdistance(n: int, simplex: mat43, normalize: bool) -> wp.vec4:
   if n == 4:
-    return _S3D(simplex[0], simplex[1], simplex[2], simplex[3])
+    return _S3D(simplex[0], simplex[1], simplex[2], simplex[3], normalize)
   if n == 3:
-    lmbda3 = _S2D(simplex[0], simplex[1], simplex[2])
+    lmbda3 = _S2D(simplex[0], simplex[1], simplex[2], normalize)
     return wp.vec4(lmbda3[0], lmbda3[1], lmbda3[2], 0.0)
   if n == 2:
     lmbda2 = _S1D(simplex[0], simplex[1])
@@ -367,7 +367,7 @@ def _project_origin_plane(v1: wp.vec3, v2: wp.vec3, v3: wp.vec3) -> Tuple[wp.vec
 
 
 @wp.func
-def _S3D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3, s4: wp.vec3) -> wp.vec4:
+def _S3D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3, s4: wp.vec3, normalize: bool) -> wp.vec4:
   #  [[ s1_x, s2_x, s3_x, s4_x ],
   #   [ s1_y, s2_y, s3_y, s4_y ],
   #   [ s1_z, s2_z, s3_z, s4_z ],
@@ -399,7 +399,7 @@ def _S3D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3, s4: wp.vec3) -> wp.vec4:
   dmin = FLOAT_MAX
 
   if not comp1:
-    sublmbda = _S2D(s2, s3, s4)
+    sublmbda = _S2D(s2, s3, s4, normalize)
     x = sublmbda[0] * s2 + sublmbda[1] * s3 + sublmbda[2] * s4
     d = wp.dot(x, x)
     lmbda[0] = 0.0
@@ -409,7 +409,7 @@ def _S3D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3, s4: wp.vec3) -> wp.vec4:
     dmin = d
 
   if not comp2:
-    sublmbda = _S2D(s1, s3, s4)
+    sublmbda = _S2D(s1, s3, s4, normalize)
     x = sublmbda[0] * s1 + sublmbda[1] * s3 + sublmbda[2] * s4
     d = wp.dot(x, x)
     if d < dmin:
@@ -420,7 +420,7 @@ def _S3D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3, s4: wp.vec3) -> wp.vec4:
       dmin = d
 
   if not comp3:
-    sublmbda = _S2D(s1, s2, s4)
+    sublmbda = _S2D(s1, s2, s4, normalize)
     x = sublmbda[0] * s1 + sublmbda[1] * s2 + sublmbda[2] * s4
     d = wp.dot(x, x)
     if d < dmin:
@@ -431,7 +431,7 @@ def _S3D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3, s4: wp.vec3) -> wp.vec4:
       dmin = d
 
   if not comp4:
-    sublmbda = _S2D(s1, s2, s3)
+    sublmbda = _S2D(s1, s2, s3, normalize)
     x = sublmbda[0] * s1 + sublmbda[1] * s2 + sublmbda[2] * s3
     d = wp.dot(x, x)
     if d < dmin:
@@ -443,7 +443,7 @@ def _S3D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3, s4: wp.vec3) -> wp.vec4:
 
 
 @wp.func
-def _S2D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3) -> wp.vec3:
+def _S2D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3, normalize: bool) -> wp.vec3:
   # project origin onto affine hull of the simplex
   p_o, ret = _project_origin_plane(s1, s2, s3)
   if ret:
@@ -551,7 +551,9 @@ def _S2D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3) -> wp.vec3:
 
   # all the same sign, p_o is inside the 2-simplex
   if comp1 and comp2 and comp3:
-    return wp.vec3(C31 / M_max, C32 / M_max, C33 / M_max)
+    # The cofactor sum preserves partition of unity for small, distant triangles in float32.
+    denominator = wp.where(normalize, C31 + C32 + C33, M_max)
+    return wp.vec3(C31 / denominator, C32 / denominator, C33 / denominator)
 
   # find the smallest distance, and use the corresponding barycentric coordinates
   dmin = FLOAT_MAX
@@ -655,6 +657,68 @@ def _gjk_support(
 
 
 @wp.func
+def _face_distance(a: wp.vec3, b: wp.vec3, c: wp.vec3) -> Tuple[float, wp.vec3]:
+  normal = wp.cross(c - a, b - a)
+  norm2 = wp.dot(normal, normal)
+  if norm2 > MINVAL2 and norm2 < MAXVAL2:
+    normal = normal / wp.sqrt(norm2)
+    return wp.dot(normal, a), normal
+  return 0.0, wp.vec3()
+
+
+@wp.func
+def _intersect_ellipsoids(geom1: Geom, geom2: Geom, a: mat43, b: mat43, iterations: int) -> Tuple[GJKResult, int]:
+  """Follow MuJoCo 3.17's gjkIntersect to find the tetrahedron that seeds EPA."""
+  vertices = a - b
+  order = wp.vec4i(0, 1, 2, 3)
+  result = GJKResult()
+  result.index1 = -1
+  result.index2 = -1
+  for k in range(iterations):
+    p0 = vertices[order[0]]
+    p1 = vertices[order[1]]
+    p2 = vertices[order[2]]
+    p3 = vertices[order[3]]
+    d0, n0 = _face_distance(p2, p1, p3)
+    d1, n1 = _face_distance(p0, p2, p3)
+    d2, n2 = _face_distance(p1, p0, p3)
+    d3, n3 = _face_distance(p0, p1, p2)
+    if d0 == 0.0 or d1 == 0.0 or d2 == 0.0 or d3 == 0.0:
+      return result, iterations - k
+
+    distances = wp.vec4(d0, d1, d2, d3)
+    i = wp.where(d0 < d1, 0, 1)
+    j = wp.where(d2 < d3, 2, 3)
+    face = wp.where(distances[i] < distances[j], i, j)
+    if distances[face] > 0.0:
+      for idx in range(4):
+        result.simplex1[idx] = a[order[idx]]
+        result.simplex2[idx] = b[order[idx]]
+      result.simplex = result.simplex1 - result.simplex2
+      result.simplex_index1 = wp.vec4i(-1)
+      result.simplex_index2 = wp.vec4i(-1)
+      result.dim = 4
+      return result, iterations - k
+
+    # Replace the vertex opposite the closest separating face and preserve winding.
+    normal = wp.where(face == 0, n0, wp.where(face == 1, n1, wp.where(face == 2, n2, n3)))
+    vertex = order[face]
+    a[vertex] = support(geom1, GeomType.ELLIPSOID, normal).point
+    b[vertex] = support(geom2, GeomType.ELLIPSOID, -normal).point
+    vertices[vertex] = a[vertex] - b[vertex]
+    if wp.dot(normal, vertices[vertex]) < 0.0:
+      result.separated = True
+      result.dist = FLOAT_MAX
+      return result, iterations - k
+    i = (face + 1) & 3
+    j = (face + 2) & 3
+    swap = order[i]
+    order[i] = order[j]
+    order[j] = swap
+  return result, 0
+
+
+@wp.func
 def gjk(
   # In:
   tolerance: float,
@@ -688,7 +752,12 @@ def gjk(
   xnorm = wp.sqrt(wp.dot(x_k, x_k))
   xnorm_prev = float(0.0)
 
-  for _ in range(gjk_iterations):
+  # Keep the original barycentric calculation for other pairs, including flex elements.
+  normalize = geomtype1 == GeomType.ELLIPSOID or geomtype2 == GeomType.ELLIPSOID
+  intersect = cutoff == 0.0 and geomtype1 == GeomType.ELLIPSOID and geomtype2 == GeomType.ELLIPSOID
+  remaining = int(gjk_iterations)
+  while remaining > 0:
+    remaining -= 1
     if xnorm < min_norm or wp.abs(xnorm_prev - xnorm) < MINVAL:
       break
 
@@ -732,9 +801,15 @@ def gjk(
         result.index2 = geom2.index
         return result
 
+    if n == 3 and intersect and remaining > 0:
+      hit, remaining = _intersect_ellipsoids(geom1, geom2, simplex1, simplex2, remaining)
+      if hit.separated or hit.dim == 4:
+        return hit
+      intersect = False
+
     # run the distance subalgorithm to compute the barycentric coordinates
     # of the closest point to the origin in the simplex
-    lmbda = _subdistance(n + 1, simplex)
+    lmbda = _subdistance(n + 1, simplex, normalize)
 
     # remove vertices from the simplex no longer needed
     n = int(0)
@@ -2578,10 +2653,10 @@ def _inflate(
       return dist, x1, x2
 
   n = wp.normalize(x2 - x1)
-  if margin1 > 0.0:
+  if margin1 != 0.0:
     x1 += margin1 * n
 
-  if margin2 > 0.0:
+  if margin2 != 0.0:
     x2 -= margin2 * n
   dist -= margin1 + margin2
   return dist, x1, x2
@@ -2647,26 +2722,28 @@ def gjk_phase(
 
   # special handling for sphere, capsule, and margin (shrink to underlying geom)
   has_non_hfield_margin = _supports_multiccd(geom1, geom2, geomtype1, geomtype2) and (orig_margin1 > 0.0 or orig_margin2 > 0.0)
-  if geomtype1 == GeomType.SPHERE or geomtype1 == GeomType.CAPSULE:
+  is_round1 = geomtype1 == GeomType.SPHERE or geomtype1 == GeomType.CAPSULE
+  is_round2 = geomtype2 == GeomType.SPHERE or geomtype2 == GeomType.CAPSULE
+  if is_round1:
     full_margin1 = geom1.size[0] + 0.5 * orig_margin1
     geom1.margin = 0.0
     geom1.size = wp.vec3(0.0, geom1.size[1], geom1.size[2])
-  elif has_non_hfield_margin:
+  elif has_non_hfield_margin or (is_round2 and orig_margin1 < 0.0):
     full_margin1 = 0.5 * orig_margin1
     geom1.margin = 0.0
 
-  if geomtype2 == GeomType.SPHERE or geomtype2 == GeomType.CAPSULE:
+  if is_round2:
     full_margin2 = geom2.size[0] + 0.5 * orig_margin2
     geom2.margin = 0.0
     geom2.size = wp.vec3(0.0, geom2.size[1], geom2.size[2])
-  elif has_non_hfield_margin:
+  elif has_non_hfield_margin or (is_round1 and orig_margin2 < 0.0):
     full_margin2 = 0.5 * orig_margin2
     geom2.margin = 0.0
 
-  if full_margin1 + full_margin2 > 0.0:
+  if is_round1 or is_round2 or full_margin1 + full_margin2 > 0.0:
     is_discrete_shrunk = _discrete_geoms(geomtype1, geomtype2) and (geom1.margin == 0.0 and geom2.margin == 0.0)
-    cutoff += full_margin1 + full_margin2
-    result = gjk(tolerance, gjk_iterations, geom1, geom2, x_1, x_2, geomtype1, geomtype2, cutoff, is_discrete_shrunk)
+    shrunk_cutoff = wp.max(0.0, cutoff + full_margin1 + full_margin2)
+    result = gjk(tolerance, gjk_iterations, geom1, geom2, x_1, x_2, geomtype1, geomtype2, shrunk_cutoff, is_discrete_shrunk)
     geom1.index = result.index1
     geom2.index = result.index2
 
@@ -2690,7 +2767,6 @@ def gjk_phase(
     geom1.size = orig_size1
     geom2.margin = orig_margin2
     geom2.size = orig_size2
-    cutoff -= full_margin1 + full_margin2
 
   is_discrete = _discrete_geoms(geomtype1, geomtype2) and (geom1.margin == 0.0 and geom2.margin == 0.0)
   result = gjk(tolerance, gjk_iterations, geom1, geom2, x_1, x_2, geomtype1, geomtype2, cutoff, is_discrete)
