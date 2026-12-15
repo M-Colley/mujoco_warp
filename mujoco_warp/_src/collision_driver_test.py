@@ -781,6 +781,71 @@ class CollisionTest(parameterized.TestCase):
     np.testing.assert_allclose(pos, mjd.contact.pos[:ncon], atol=1e-4)
     np.testing.assert_allclose(normal, mjd.contact.frame[:ncon, :3], atol=1e-4)
 
+  @parameterized.parameters(
+    (".0070714285 -.0031723361 .00834524", ".6998656616 .3677641288 .5787863896 .199859742"),
+    ("-.014604112 -.0036783225 -.004071133", ".378484023 -.2357736866 -.1555656813 .8814533067"),
+  )
+  def test_ellipsoid_intersection(self, pos, quat):
+    """Match the tetrahedron and contact frame of two overlapping ellipsoids."""
+    mjm, mjd, m, d = test_data.fixture(
+      xml=f"""
+      <mujoco>
+        <worldbody>
+          <geom type="ellipsoid" size=".01 .006 .003"/>
+          <body pos="{pos}" quat="{quat}">
+            <freejoint/>
+            <geom type="ellipsoid" size=".006 .009 .002"/>
+          </body>
+        </worldbody>
+      </mujoco>
+      """
+    )
+
+    mujoco.mj_collision(mjm, mjd)
+    d.nacon.fill_(-1)
+    d.contact.dist.fill_(wp.inf)
+    d.contact.pos.fill_(wp.inf)
+    d.contact.frame.fill_(wp.inf)
+    mjw.collision(m, d)
+
+    self.assertEqual(mjd.ncon, 1)
+    self.assertEqual(d.nacon.numpy()[0], mjd.ncon)
+    np.testing.assert_allclose(d.contact.dist.numpy()[0], mjd.contact.dist[0], atol=1e-7)
+    np.testing.assert_allclose(d.contact.pos.numpy()[0], mjd.contact.pos[0], atol=1e-7)
+    np.testing.assert_allclose(d.contact.frame.numpy()[0, 0], mjd.contact.frame[0, :3], atol=_TOLERANCE)
+
+  @parameterized.product(
+    shape=['type="sphere" size=".01"', 'type="capsule" size=".01 .02" euler="0 90 0"'],
+    z=[0.015, 0.017],
+  )
+  def test_negative_margin_round_convex(self, shape, z):
+    """Both geoms contribute half of a negative margin to a shallow contact."""
+    mjm, mjd, m, d = test_data.fixture(
+      xml=f"""
+      <mujoco>
+        <worldbody>
+          <geom name="a" type="ellipsoid" size=".02 .015 .01"/>
+          <body pos="0 0 {z}">
+            <freejoint/>
+            <geom name="b" {shape}/>
+          </body>
+        </worldbody>
+        <contact><pair geom1="a" geom2="b" margin="-.004"/></contact>
+      </mujoco>
+      """
+    )
+
+    mujoco.mj_collision(mjm, mjd)
+    d.nacon.fill_(-1)
+    d.contact.dist.fill_(wp.inf)
+    d.contact.pos.fill_(wp.inf)
+    mjw.collision(m, d)
+
+    self.assertEqual(mjd.ncon, int(z < 0.016))
+    self.assertEqual(d.nacon.numpy()[0], mjd.ncon)
+    np.testing.assert_allclose(d.contact.dist.numpy()[: mjd.ncon], mjd.contact.dist, atol=1e-6)
+    np.testing.assert_allclose(d.contact.pos.numpy()[: mjd.ncon], mjd.contact.pos, atol=1e-6)
+
   def test_mesh_mesh_common_translation(self):
     """Test collision against translation."""
     vertices = np.array(
