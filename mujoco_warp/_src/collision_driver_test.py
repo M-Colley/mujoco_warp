@@ -781,6 +781,40 @@ class CollisionTest(parameterized.TestCase):
     np.testing.assert_allclose(pos, mjd.contact.pos[:ncon], atol=1e-4)
     np.testing.assert_allclose(normal, mjd.contact.frame[:ncon, :3], atol=1e-4)
 
+  def test_shallow_ellipsoid_normal(self):
+    """Check that a shallow contact points from the first ellipsoid to the second."""
+    a = np.array([0.010, 0.008, 0.006])
+    b = np.array([0.004, 0.006, 0.005])
+    n = np.ones(3) / np.sqrt(3)
+    tangent = a**2 / np.linalg.norm(a) + b**2 / np.linalg.norm(b)
+    center = tangent - 6e-6 * n
+    _, _, m, d = test_data.fixture(
+      xml=f"""
+      <mujoco>
+        <option ccd_tolerance="1e-6" ccd_iterations="35"/>
+        <worldbody>
+          <geom type="ellipsoid" size=".010 .008 .006"/>
+          <body pos="{center[0]} {center[1]} {center[2]}">
+            <freejoint/>
+            <geom type="ellipsoid" size=".004 .006 .005"/>
+          </body>
+        </worldbody>
+      </mujoco>
+      """
+    )
+    d.nacon.fill_(-1)
+    d.contact.geom.fill_(-1)
+    d.contact.dist.fill_(wp.inf)
+    d.contact.frame.fill_(wp.inf)
+    mjw.collision(m, d)
+
+    self.assertEqual(d.nacon.numpy()[0], 1)
+    np.testing.assert_array_equal(d.contact.geom.numpy()[0], [0, 1])
+    self.assertLess(d.contact.dist.numpy()[0], 0.0)
+    normal = d.contact.frame.numpy()[0, 0]
+    np.testing.assert_allclose(np.linalg.norm(normal), 1.0, atol=1e-5)
+    self.assertGreater(normal @ n, 0.99)
+
   @parameterized.parameters(
     (".0070714285 -.0031723361 .00834524", ".6998656616 .3677641288 .5787863896 .199859742"),
     ("-.014604112 -.0036783225 -.004071133", ".378484023 -.2357736866 -.1555656813 .8814533067"),
