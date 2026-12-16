@@ -1477,7 +1477,7 @@ def _epa(
       upper = upper_k
       upper2 = upper * upper
 
-    if upper - lower < epsilon:
+    if upper_k - lower < epsilon:
       break
 
     # check if vertex wi is a repeated support point
